@@ -25,8 +25,9 @@ export interface EditorCommand {
   run: (view: EditorView) => boolean;
 }
 
-/** Opens a file picker and inserts the chosen images (provided by the editor). */
-export const imagePicker = Facet.define<(view: EditorView) => void, ((view: EditorView) => void) | null>({
+/** Opens a file picker and inserts the chosen images or files (provided by the editor). */
+export type FilePicker = (view: EditorView, kind: "image" | "any") => void;
+export const filePicker = Facet.define<FilePicker, FilePicker | null>({
   combine: (values) => values[0] ?? null,
 });
 
@@ -357,12 +358,25 @@ export const COMMANDS: EditorCommand[] = [
     id: "image",
     label: "Image…",
     section: "Insert",
-    keywords: "picture photo screenshot attachment",
+    keywords: "picture photo screenshot",
     slash: true,
     run: (v) => {
-      const pick = v.state.facet(imagePicker);
+      const pick = v.state.facet(filePicker);
       if (!pick) return false;
-      pick(v);
+      pick(v, "image");
+      return true;
+    },
+  },
+  {
+    id: "attachment",
+    label: "File…",
+    section: "Insert",
+    keywords: "attachment attach pdf document upload",
+    slash: true,
+    run: (v) => {
+      const pick = v.state.facet(filePicker);
+      if (!pick) return false;
+      pick(v, "any");
       return true;
     },
   },

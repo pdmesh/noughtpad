@@ -419,9 +419,14 @@ export const api = {
   chatSend: (input: { chatId: string | null; scope: ChatScope; scopeLabel: string; text: string; consent: boolean }) =>
     call<{ chatId: string }>("chat_send", input),
   chatCancel: (id: string) => call<void>("chat_cancel", { id }),
-  /** Save pasted or dropped bytes into the notebook; returns the vault-relative path. */
-  saveAttachment: async (bytes: Uint8Array, extension: string): Promise<string> =>
-    call<string>("save_attachment", { data: await toBase64(bytes), extension }),
+  /**
+   * Save pasted or dropped bytes into the notebook; returns the vault-relative path.
+   * With `name` (a file's own name) the saved file keeps it; without, it gets an id.
+   */
+  saveAttachment: async (bytes: Uint8Array, extension: string, name?: string): Promise<string> =>
+    call<string>("save_attachment", { data: await toBase64(bytes), extension, name: name ?? null }),
+  /** Open an attachment (vault-relative path) in the system's default app for its type. */
+  openAttachment: (path: string) => call<void>("open_attachment", { path }),
   /** Save the image on the system clipboard, if any (for pastes the webview hands over empty). */
   pasteClipboardImage: () => call<string | null>("paste_clipboard_image"),
 };

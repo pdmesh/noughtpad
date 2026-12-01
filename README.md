@@ -17,7 +17,7 @@ Noughtpad is in beta. AI stays out of the way while you write and works quietly 
 - Blank-page capture with an Obsidian-style live-preview Markdown editor (CodeMirror 6)
   - headings, emphasis, links, task checkboxes, quotes, code, images rendered inline. Syntax shows only on the line you're editing
   - ```` ```mermaid ```` diagrams, `$$ … $$` / ```` ```math ```` blocks and inline `$…$` maths (KaTeX) render in place
-  - paste rich text (web, Docs, Word) → Markdown. Copy → Markdown + rich HTML. URL over selection → link. Pasted images saved to `attachments/`. `⌘/Ctrl+Shift+V` pastes plain text
+  - paste rich text (web, Docs, Word) → Markdown. Copy → Markdown + rich HTML. URL over selection → link. Pasted or dropped files saved to `attachments/`: images render inline, `.mmd` files become diagrams, anything else (PDF, Markdown, Office, binaries…) shows as a file icon on its own line that opens in the system's app on double-click (Insert → File… too) `⌘/Ctrl+Shift+V` pastes plain text
 - Autosave to plain `.md` files (`YYYY/MM/YYYY-MM-DD-HHMM-slug.md`) with minimal frontmatter. Files are written atomically and never rewritten behind your back
 - Optional title, labels (Gmail-style, many per note) and source (title, URL), all hidden until you hover. Whether a note is personal or source-based is inferred from whether it has a source
 - **Activity map** at the top of the Journal: a year of writing, one square per day, with notes this year, active days, current and longest streak. Informational only: no goals, reminders or badges

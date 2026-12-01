@@ -2,7 +2,8 @@
 //
 // The document is always the raw Markdown. We only *decorate* it: syntax
 // marks (#, **, `, [](url)…) are hidden on lines the cursor isn't on, task
-// markers become checkboxes, bullets become dots, images render inline.
+// markers become checkboxes, bullets become dots, images render inline,
+// links to attached files become file icons.
 // Nothing here ever changes the text except an explicit checkbox click.
 
 import { syntaxTree } from "@codemirror/language";
@@ -64,6 +65,11 @@ export const assetResolver = Facet.define<(src: string) => string, (src: string)
 /** Called on Cmd/Ctrl-click of a link. */
 export const linkOpener = Facet.define<(url: string) => void, (url: string) => void>({
   combine: (values) => values[0] ?? ((u) => window.open(u, "_blank", "noopener")),
+});
+
+/** Called on double-click of an attachment, with its vault-relative path. */
+export const attachmentOpener = Facet.define<(path: string) => void, ((path: string) => void) | null>({
+  combine: (values) => values[0] ?? null,
 });
 
 const hide = Decoration.replace({});
@@ -131,6 +137,16 @@ class InlineMathWidget extends WidgetType {
  */
 export const INLINE_MATH = /(?<![\\$\w])\$(?=[^\s$])([^$\n]*?[^\s\\$])\$(?![$\d])/g;
 
+/**
+ * The width, in em, of the box a list item's marker sits in (indentation
+ * included): 1.5em per level of nesting, wider for a checkbox or a long
+ * number ("10.").
+ */
+export function listIndent(depth: number, marker: string, task = false): number {
+  const own = task ? 1.75 : /^\d/.test(marker) ? Math.max(1.5, 0.55 * marker.length + 0.6) : 1.5;
+  return Math.round((Math.max(0, depth - 1) * 1.5 + own) * 100) / 100;
+}
+
 function inCode(state: EditorState, pos: number): boolean {
   for (let n: SyntaxNodeRef["node"] | null = syntaxTree(state).resolveInner(pos, 1); n; n = n.parent) {
     if (n.name === "InlineCode" || n.name === "FencedCode" || n.name === "CodeBlock" || n.name === "URL") return true;
@@ -176,6 +192,105 @@ class ImageWidget extends WidgetType {
     // Clicking the image selects nothing and keeps it rendered, like a picture in a document.
     wrap.addEventListener("mousedown", (e) => e.preventDefault());
     img.addEventListener("dblclick", () => showLightbox(this.src, this.alt));
+    return wrap;
+  }
+  ignoreEvent() {
+    return true;
+  }
+  coordsAt(dom: HTMLElement, pos: number) {
+    return caretRect(dom, pos);
+  }
+}
+
+/**
+ * The vault-relative path a link points at when it is an attached file (saved
+ * under `attachments/` by a paste, drop or Insert → File…), or null.
+ */
+export function attachmentPath(url: string): string | null {
+  let path = url.trim().replace(/^<|>$/g, "");
+  if (!path.startsWith("attachments/")) return null;
+  try {
+    path = decodeURI(path);
+  } catch {
+    /* keep as-is */
+  }
+  return path.split("/").includes("..") ? null : path;
+}
+
+const FILE_KINDS: Array<[RegExp, string]> = [
+  [/^pdf$/, "pdf"],
+  [/^(docx?|odt|rtf|pages)$/, "doc"],
+  [/^(xlsx?|xlsm|ods|csv|tsv|numbers)$/, "sheet"],
+  [/^(pptx?|odp|key)$/, "slides"],
+  [/^(zip|rar|7z|tar|gz|tgz|bz2|xz|zst|dmg|iso)$/, "archive"],
+  [/^(mp3|wav|m4a|flac|ogg|aac|aiff?)$/, "audio"],
+  [/^(mp4|mov|mkv|webm|avi|m4v)$/, "video"],
+  [/^(png|jpe?g|gif|webp|svg|avif|bmp|tiff?|heic|heif|psd|ico)$/, "image"],
+  [/^(md|markdown|txt|text|log)$/, "text"],
+  [/^(js|mjs|ts|tsx|jsx|py|rs|go|java|kt|swift|c|h|cpp|hpp|cs|rb|php|sh|json|ya?ml|toml|xml|html?|css|sql|mmd)$/, "code"],
+];
+
+/** The icon family for a file extension (it picks the icon's colour). */
+export function fileKind(ext: string): string {
+  const e = ext.toLowerCase();
+  return FILE_KINDS.find(([re]) => re.test(e))?.[1] ?? "file";
+}
+
+const FILE_ICON =
+  '<svg class="cm-attachment-page" viewBox="0 0 36 44" aria-hidden="true">' +
+  '<path d="M5 1.5h18.5L34.5 12.5V40a2.5 2.5 0 0 1-2.5 2.5H5A2.5 2.5 0 0 1 2.5 40V4A2.5 2.5 0 0 1 5 1.5z"/>' +
+  '<path class="cm-attachment-fold" d="M23.5 1.5V10a2.5 2.5 0 0 0 2.5 2.5h8.5"/></svg>';
+
+const OPEN_ICON =
+  '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>';
+
+/** An attached file: an icon with its name, on a line of its own. Double-click opens it. */
+class AttachmentWidget extends WidgetType {
+  constructor(
+    readonly path: string,
+    readonly name: string,
+  ) {
+    super();
+  }
+  eq(other: AttachmentWidget) {
+    return other.path === this.path && other.name === this.name;
+  }
+  toDOM(view: EditorView) {
+    const file = this.path.split("/").pop() ?? this.path;
+    const name = this.name || file;
+    const dot = file.lastIndexOf(".");
+    const ext = dot > 0 ? file.slice(dot + 1) : "";
+    const wrap = document.createElement("span");
+    wrap.className = "cm-attachment";
+    wrap.dataset.kind = fileKind(ext);
+    const open = view.state.facet(attachmentOpener);
+    wrap.title = open ? `${name}\nDouble-click to open` : name;
+    const icon = document.createElement("span");
+    icon.className = "cm-attachment-icon";
+    icon.innerHTML = FILE_ICON;
+    if (ext) {
+      const badge = document.createElement("span");
+      badge.className = "cm-attachment-ext";
+      badge.textContent = ext.slice(0, 5).toUpperCase();
+      icon.append(badge);
+    }
+    const label = document.createElement("span");
+    label.className = "cm-attachment-name";
+    label.textContent = name;
+    const tools = [
+      toolButton("Edit as Markdown", ICONS.code, () => {
+        const from = view.posAtDOM(wrap);
+        view.dispatch({ selection: { anchor: from + 1 } });
+        view.focus();
+      }),
+    ];
+    if (open) tools.unshift(toolButton("Open", OPEN_ICON, () => open(this.path)));
+    wrap.append(icon, label, toolBar(tools, true));
+    wrap.addEventListener("mousedown", (e) => e.preventDefault());
+    wrap.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      open?.(this.path);
+    });
     return wrap;
   }
   ignoreEvent() {
@@ -238,6 +353,29 @@ function build(view: EditorView): { decorations: DecorationSet; atoms: Decoratio
   const lineClass = (pos: number, cls: string) =>
     deco.push(Decoration.line({ class: cls }).range(state.doc.lineAt(pos).from));
 
+  // A list item's wrapped lines line up with its text, not under its bullet or
+  // number: the marker sits in a box of fixed width (see listIndent), and the
+  // line hangs by that width.
+  const hangingIndent = (mark: SyntaxNodeRef["node"]) => {
+    const item = mark.parent;
+    if (!item) return;
+    const line = state.doc.lineAt(mark.from);
+    if (state.doc.sliceString(line.from, mark.from).trim()) return; // a marker after a quote mark (`> - a`)
+    const task = item.getChild("Task")?.getChild("TaskMarker");
+    let end = task ? task.to : mark.to;
+    while (end < line.to && /[ \t]/.test(state.doc.sliceString(end, end + 1))) end++;
+    let depth = 0;
+    for (let n: SyntaxNodeRef["node"] | null = item.parent; n; n = n.parent) {
+      if (n.name === "Blockquote") return; // quotes have their own padding
+      if (n.name === "BulletList" || n.name === "OrderedList") depth++;
+    }
+    const width = listIndent(depth, state.doc.sliceString(mark.from, mark.to), !!task);
+    deco.push(
+      Decoration.line({ class: "cm-md-li", attributes: { style: `--li-indent: ${width}em` } }).range(line.from),
+    );
+    if (end > line.from) deco.push(Decoration.mark({ class: "cm-md-li-mark", inclusive: true }).range(line.from, end));
+  };
+
   for (const { from, to } of view.visibleRanges) {
     syntaxTree(state).iterate({
       from,
@@ -274,6 +412,15 @@ function build(view: EditorView): { decorations: DecorationSet; atoms: Decoratio
             const urlNode = node.node.getChild("URL");
             const url = urlNode ? state.doc.sliceString(urlNode.from, urlNode.to) : "";
             const marks = node.node.getChildren("LinkMark");
+            const attached = attachmentPath(url);
+            // An attached file is drawn as an icon, like an image, until the cursor goes inside it.
+            if (attached && marks.length >= 2 && !(view.hasFocus && selectionInside(state, node.from, node.to))) {
+              const name = state.doc.sliceString(marks[0].to, marks[1].from).replace(/\\([[\]\\])/g, "$1");
+              const widget = Decoration.replace({ widget: new AttachmentWidget(attached, name) }).range(node.from, node.to);
+              deco.push(widget);
+              atoms.push(widget);
+              return false;
+            }
             if (marks.length >= 2) {
               const textFrom = marks[0].to;
               const textTo = marks[1].from;
@@ -333,6 +480,7 @@ function build(view: EditorView): { decorations: DecorationSet; atoms: Decoratio
             } else if (parentList === "BulletList" && !isActive(node.from)) {
               deco.push(Decoration.replace({ widget: new BulletWidget() }).range(node.from, node.to));
             }
+            hangingIndent(node.node);
             return;
           }
           case "TaskMarker": {
@@ -340,7 +488,10 @@ function build(view: EditorView): { decorations: DecorationSet; atoms: Decoratio
             const checked = /\[[xX]\]/.test(text);
             if (checked) {
               const line = state.doc.lineAt(node.from);
-              deco.push(Decoration.mark({ class: "cm-md-task-done" }).range(node.to, line.to));
+              // From the text itself: the spaces before it belong to the list marker's box.
+              let start = node.to;
+              while (start < line.to && /[ \t]/.test(state.doc.sliceString(start, start + 1))) start++;
+              if (start < line.to) deco.push(Decoration.mark({ class: "cm-md-task-done" }).range(start, line.to));
             }
             if (!isActive(node.from))
               deco.push(Decoration.replace({ widget: new CheckboxWidget(checked, node.from) }).range(node.from, node.to));

@@ -2,7 +2,10 @@
 //  * Copy/cut puts Markdown on text/plain and rendered HTML on text/html.
 //  * Pasting rich HTML (browser, Docs, Word) converts it to Markdown.
 //  * Pasting a URL over a selection makes a link.
-//  * Pasting or dropping an image saves it into the vault and inserts ![](path).
+//  * Pasting or dropping a file saves it into the vault, each in a paragraph of its
+//    own: a picture as ![](path) (drawn inline), a Mermaid file (.mmd) as a diagram,
+//    anything else as [name](path), drawn as an attachment icon that opens on
+//    double-click.
 //  * Cmd/Ctrl+Shift+V always pastes plain text.
 
 import { EditorSelection, type Extension } from "@codemirror/state";
@@ -20,36 +23,55 @@ export function loadMarkdownPipeline(): Promise<Pipeline> {
 }
 
 export interface ClipboardOptions {
-  /** Persist binary data, returning a vault-relative path. */
-  saveAttachment?: (bytes: Uint8Array, extension: string) => Promise<string>;
+  /** Persist binary data, returning a vault-relative path. `name` keeps a file's own name. */
+  saveAttachment?: (bytes: Uint8Array, extension: string, name?: string) => Promise<string>;
   /**
    * Save the image on the system clipboard, returning its path, or null if there
    * is none. Used when a paste reaches the page with nothing usable in it, which
    * the macOS webview does for some screenshots and images copied from apps.
    */
   pasteClipboardImage?: () => Promise<string | null>;
-  /** Report a failure (saving an image) to the person. */
+  /** Report a failure (saving a file) to the person. */
   onError?: (message: string) => void;
 }
 
-/** Image files in a paste or drop, from `files` or, failing that, `items`. */
-export function imageFiles(data: DataTransfer): File[] {
-  const files = Array.from(data.files ?? []).filter((f) => f.type.startsWith("image/"));
+/** Files in a paste or drop, from `files` or, failing that, `items`. */
+export function droppedFiles(data: DataTransfer): File[] {
+  const files = Array.from(data.files ?? []);
   if (files.length) return files;
   return Array.from(data.items ?? [])
-    .filter((i) => i.kind === "file" && i.type.startsWith("image/"))
+    .filter((i) => i.kind === "file")
     .map((i) => i.getAsFile())
     .filter((f): f is File => !!f);
 }
 
+// Image types no webview draws (Photoshop, camera raw) are attached instead. TIFF stays a
+// picture: it's what the Mac clipboard holds for an image copied in Preview or Safari.
+const UNDRAWABLE = /^image\/(vnd\.adobe\.photoshop|x-photoshop|x-.*raw|x-(canon|nikon|sony|fuji|adobe)-.*|x-dcraw)$/;
+const drawable = (f: File) => f.type.startsWith("image/") && !UNDRAWABLE.test(f.type);
+
+/** How a pasted or dropped file goes into the note. */
+export function fileRole(file: File): "image" | "diagram" | "attachment" {
+  if (drawable(file)) return "image";
+  if (/\.(mmd|mermaid)$/i.test(file.name)) return "diagram";
+  return "attachment";
+}
+
 export function extensionFor(file: File): string {
+  if (drawable(file)) {
+    const sub = file.type.split("/")[1].split("+")[0];
+    return sub === "jpeg" ? "jpg" : sub === "vnd.microsoft.icon" || sub === "x-icon" ? "ico" : sub;
+  }
+  const dot = file.name.lastIndexOf(".");
+  if (dot > 0 && dot < file.name.length - 1) return file.name.slice(dot + 1).toLowerCase();
   const sub = file.type.split("/")[1]?.split("+")[0] ?? "";
-  if (sub === "jpeg") return "jpg";
-  if (sub) return sub;
-  return file.name.split(".").pop() || "png";
+  return /^[a-z0-9]{1,8}$/i.test(sub) ? sub.toLowerCase() : "bin";
 }
 
 const imageLink = (rel: string) => `![](${encodeURI(rel)})`;
+/** `[name](path)`: drawn as an attachment (see livePreview.ts). */
+export const attachmentLink = (name: string, rel: string) =>
+  `[${name.replace(/[\\[\]]/g, "\\$&")}](${encodeURI(rel)})`;
 
 function selectedMarkdown(view: EditorView): string {
   return view.state.selection.ranges
@@ -77,13 +99,13 @@ function message(err: unknown): string {
 }
 
 /**
- * The text that puts image links in place of doc[from..to], each in a paragraph of its own
- * (an image inside a line of text is drawn over that text, and side by side images crowd
- * the page). Returns the range to replace (widened over spaces at a split), the text, and
+ * The text that puts blocks (images, attachments, diagrams) in place of doc[from..to], each
+ * in a paragraph of its own (an image inside a line of text is drawn over that text, and
+ * side by side images crowd the page). Returns the range to replace (widened over spaces at a split), the text, and
  * where the cursor goes: just after the last image, or on the fresh line below it at the
  * end of the note.
  */
-export function imageBlock(doc: string, from: number, to: number, links: string[]) {
+export function blockInsert(doc: string, from: number, to: number, links: string[]) {
   // Splitting a line: drop the spaces either side of the split.
   while (from > 0 && (doc[from - 1] === " " || doc[from - 1] === "\t")) from--;
   while (to < doc.length && (doc[to] === " " || doc[to] === "\t")) to++;
@@ -96,12 +118,12 @@ export function imageBlock(doc: string, from: number, to: number, links: string[
   return { from, to, insert: prefix + body + suffix, cursor: from + prefix.length + body.length };
 }
 
-/** Put image links over from..to (clamped to the document), each on a paragraph of its own. */
-function insertImageLinks(view: EditorView, from: number, to: number, links: string[]) {
+/** Put blocks over from..to (clamped to the document), each on a paragraph of its own. */
+function insertBlocks(view: EditorView, from: number, to: number, links: string[]) {
   const len = view.state.doc.length;
   const a = Math.min(from, len);
   const b = Math.min(Math.max(to, a), len);
-  const block = imageBlock(view.state.doc.toString(), a, b, links);
+  const block = blockInsert(view.state.doc.toString(), a, b, links);
   view.dispatch({
     changes: { from: block.from, to: block.to, insert: block.insert },
     selection: EditorSelection.cursor(block.cursor),
@@ -110,32 +132,42 @@ function insertImageLinks(view: EditorView, from: number, to: number, links: str
   });
 }
 
-/** Save images and insert their links at `pos`, or over the selection when null. */
-export async function saveImages(view: EditorView, images: File[], opts: ClipboardOptions, pos: number | null) {
-  const sel = view.state.selection.main;
-  // Remember the place across the save, which can take a moment for a large image.
-  const [from, to] = pos === null ? [sel.from, sel.to] : [pos, pos];
-  const links: string[] = [];
-  for (const f of images) {
-    try {
-      links.push(imageLink(await opts.saveAttachment!(new Uint8Array(await f.arrayBuffer()), extensionFor(f))));
-    } catch (err) {
-      opts.onError?.(`Couldn't save the image: ${message(err)}`);
-    }
-  }
-  if (links.length) insertImageLinks(view, from, to, links);
+/** The Markdown for one pasted or dropped file, saving it into the notebook first. */
+async function fileBlock(file: File, opts: ClipboardOptions): Promise<string> {
+  const role = fileRole(file);
+  if (role === "diagram") return "```mermaid\n" + (await file.text()).trim() + "\n```";
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (role === "image") return imageLink(await opts.saveAttachment!(bytes, extensionFor(file)));
+  const name = file.name || `file.${extensionFor(file)}`;
+  return attachmentLink(name, await opts.saveAttachment!(bytes, extensionFor(file), name));
 }
 
-/** Ask for image files and insert them at the cursor (Insert → Image…). */
-export function pickImages(view: EditorView, opts: ClipboardOptions) {
+/** Save files and insert them at `pos`, or over the selection when null. */
+export async function saveFiles(view: EditorView, files: File[], opts: ClipboardOptions, pos: number | null) {
+  const sel = view.state.selection.main;
+  // Remember the place across the save, which can take a moment for a large file.
+  const [from, to] = pos === null ? [sel.from, sel.to] : [pos, pos];
+  const blocks: string[] = [];
+  for (const f of files) {
+    try {
+      blocks.push(await fileBlock(f, opts));
+    } catch (err) {
+      opts.onError?.(`Couldn't add ${f.name || "the file"}: ${message(err)}`);
+    }
+  }
+  if (blocks.length) insertBlocks(view, from, to, blocks);
+}
+
+/** Ask for files and insert them at the cursor (Insert → Image… / File…). */
+export function pickFiles(view: EditorView, opts: ClipboardOptions, kind: "image" | "any") {
   if (!opts.saveAttachment) return;
   const input = document.createElement("input");
   input.type = "file";
-  input.accept = "image/*";
+  if (kind === "image") input.accept = "image/*";
   input.multiple = true;
   input.addEventListener("change", () => {
     const files = Array.from(input.files ?? []);
-    if (files.length) void saveImages(view, files, opts, null);
+    if (files.length) void saveFiles(view, files, opts, null);
   });
   input.click();
 }
@@ -163,7 +195,7 @@ export function markdownClipboard(opts: ClipboardOptions = {}): Extension {
       return true;
     },
     dragover(e) {
-      // Allow dropping image files (the default would open them in the window).
+      // Allow dropping files (the default would open them in the window).
       if (opts.saveAttachment && e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files")) {
         e.preventDefault();
         e.dataTransfer.dropEffect = "copy";
@@ -173,12 +205,12 @@ export function markdownClipboard(opts: ClipboardOptions = {}): Extension {
     },
     drop(e, view) {
       if (!e.dataTransfer || !opts.saveAttachment) return false;
-      const images = imageFiles(e.dataTransfer);
-      if (!images.length) return false;
+      const files = droppedFiles(e.dataTransfer);
+      if (!files.length) return false;
       e.preventDefault();
       // Below the line it lands on, never inside a word.
       const at = view.posAtCoords({ x: e.clientX, y: e.clientY }) ?? view.state.selection.main.head;
-      void saveImages(view, images, opts, view.state.doc.lineAt(at).to);
+      void saveFiles(view, files, opts, view.state.doc.lineAt(at).to);
       return true;
     },
     paste(e, view) {
@@ -187,10 +219,10 @@ export function markdownClipboard(opts: ClipboardOptions = {}): Extension {
       plainNext = false;
       if (!data) return false;
 
-      const images = imageFiles(data);
-      if (images.length && opts.saveAttachment) {
+      const files = droppedFiles(data);
+      if (files.length && opts.saveAttachment) {
         e.preventDefault();
-        void saveImages(view, images, opts, null);
+        void saveFiles(view, files, opts, null);
         return true;
       }
 
@@ -202,7 +234,7 @@ export function markdownClipboard(opts: ClipboardOptions = {}): Extension {
         const at = view.state.selection.main;
         void opts
           .pasteClipboardImage()
-          .then((rel) => rel && insertImageLinks(view, at.from, at.to, [imageLink(rel)]))
+          .then((rel) => rel && insertBlocks(view, at.from, at.to, [imageLink(rel)]))
           .catch((err) => opts.onError?.(`Couldn't paste the image: ${message(err)}`));
         return true;
       }

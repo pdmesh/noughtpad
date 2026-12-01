@@ -6,11 +6,11 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { drawSelection, EditorView, keymap, placeholder as placeholderExt } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
-import { assetResolver, linkOpener, livePreview } from "./livePreview";
+import { assetResolver, attachmentOpener, linkOpener, livePreview } from "./livePreview";
 import { blockWidgets } from "./blocks";
 import { headerSlot as headerSlotExt } from "./headerSlot";
-import { markdownClipboard, pickImages, saveImages, type ClipboardOptions } from "./clipboard";
-import { commandById, COMMANDS, cursorToEnd, imagePicker } from "./commands";
+import { markdownClipboard, pickFiles, saveFiles, type ClipboardOptions } from "./clipboard";
+import { commandById, COMMANDS, cursorToEnd, filePicker } from "./commands";
 import { slashMenu } from "./slash";
 import { nativeContextMenu } from "./contextMenu";
 import { isTauri } from "../lib/api";
@@ -24,8 +24,8 @@ export interface EditorHandle {
   focusEnd(): void;
   setContent(text: string): void;
   getContent(): string;
-  /** Save image files and insert them at the cursor, or at the end of the note (a drop beside or below the text). */
-  insertImages(files: File[], at?: "cursor" | "end"): void;
+  /** Save files and insert them at the cursor, or at the end of the note (a drop beside or below the text). */
+  insertFiles(files: File[], at?: "cursor" | "end"): void;
   /** The bottom of the text on screen, for telling a drop below it from one beside it. */
   contentBottom(): number | null;
   /** Run one of `COMMANDS` by id (the format toolbar's tap alternative to the right-click menu). */
@@ -39,6 +39,8 @@ interface Props extends ClipboardOptions {
   autoFocus?: boolean;
   resolveAsset?: (src: string) => string;
   openLink?: (url: string) => void;
+  /** Open an attachment (vault-relative path) in the system's app for it. */
+  openAttachment?: (path: string) => void;
   /** Where the details line goes when the first line is a heading (see headerSlot.ts). */
   headerSlot?: { host: HTMLElement; onHeading: (has: boolean) => void };
   ref?: Ref<EditorHandle>;
@@ -70,7 +72,7 @@ const theme = EditorView.theme({
   },
 });
 
-export function Editor({ initial, onChange, placeholder, autoFocus, resolveAsset, openLink, headerSlot, saveAttachment, pasteClipboardImage, onError, ref }: Props) {
+export function Editor({ initial, onChange, placeholder, autoFocus, resolveAsset, openLink, openAttachment, headerSlot, saveAttachment, pasteClipboardImage, onError, ref }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
@@ -89,11 +91,11 @@ export function Editor({ initial, onChange, placeholder, autoFocus, resolveAsset
       v.focus();
     },
     getContent: () => view.current?.state.doc.toString() ?? "",
-    insertImages: (files: File[], at = "cursor") => {
+    insertFiles: (files: File[], at = "cursor") => {
       const v = view.current;
       if (!v || !files.length) return;
       const pos = at === "end" ? v.state.doc.length : null;
-      void saveImages(v, files, { saveAttachment, onError: (m) => onErrorRef.current?.(m) }, pos);
+      void saveFiles(v, files, { saveAttachment, onError: (m) => onErrorRef.current?.(m) }, pos);
     },
     contentBottom: () => view.current?.contentDOM.getBoundingClientRect().bottom ?? null,
     runCommand: (id: string) => {
@@ -126,7 +128,7 @@ export function Editor({ initial, onChange, placeholder, autoFocus, resolveAsset
         livePreview,
         blockWidgets,
         markdownClipboard({ saveAttachment, pasteClipboardImage, onError: (m) => onErrorRef.current?.(m) }),
-        imagePicker.of((v) => pickImages(v, { saveAttachment, onError: (m) => onErrorRef.current?.(m) })),
+        filePicker.of((v, kind) => pickFiles(v, { saveAttachment, onError: (m) => onErrorRef.current?.(m) }, kind)),
         // On a touch device there's no right-click to replace: leave the
         // webview's own text-selection menu (Copy/Paste) in place, and let
         // the format toolbar (src/components/FormatToolbar.tsx) stand in for
@@ -134,6 +136,7 @@ export function Editor({ initial, onChange, placeholder, autoFocus, resolveAsset
         ...(isTauri && !isCoarsePointer ? [nativeContextMenu()] : []),
         assetResolver.of(resolveAsset ?? ((s) => s)),
         ...(openLink ? [linkOpener.of(openLink)] : []),
+        ...(openAttachment ? [attachmentOpener.of(openAttachment)] : []),
         ...(headerSlot ? [headerSlotExt(headerSlot.host, headerSlot.onHeading)] : []),
         placeholderExt(placeholder ?? ""),
         theme,

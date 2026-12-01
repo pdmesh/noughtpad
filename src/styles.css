@@ -1197,8 +1197,21 @@ button {
   display: inline-block;
   width: 0.7em;
 }
+/* List items hang: the marker (with its indentation) sits right-aligned in a box
+   --li-indent wide, and wrapped lines start where the text does. */
+.cm-line.cm-md-li {
+  padding-left: var(--li-indent) !important;
+  text-indent: calc(-1 * var(--li-indent));
+}
+.cm-md-li-mark {
+  display: inline-block;
+  min-width: var(--li-indent);
+  text-indent: 0;
+  text-align: right;
+  white-space: pre;
+}
 .cm-md-task {
-  margin: 0 0.45em 0 0;
+  margin: 0 0.3em 0 0;
   vertical-align: -0.1em;
   accent-color: var(--accent);
   width: 0.95em;
@@ -1230,6 +1243,91 @@ button {
   cursor: default;
 }
 
+/* An attached file: a page icon with its type, and its name below (like OneNote),
+   on a line of its own. Double-click opens it in the system's app. */
+.cm-attachment {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 116px;
+  margin: 6px 0;
+  padding: 10px 6px 8px;
+  border-radius: 8px;
+  text-indent: 0;
+  cursor: default;
+  user-select: none;
+  --att: #7a7f87;
+}
+/* The editor's empty line boxes either side of the tile would add a blank line above and below. */
+.cm-line:has(> .cm-attachment) {
+  line-height: 0;
+}
+.cm-line:has(> .cm-attachment) > .cm-widgetBuffer {
+  display: none;
+}
+.cm-attachment {
+  line-height: normal;
+}
+.cm-attachment:hover {
+  background: var(--bg-sunk);
+}
+.cm-attachment[data-kind="pdf"] { --att: #d9473f; }
+.cm-attachment[data-kind="doc"] { --att: #2f6fd6; }
+.cm-attachment[data-kind="sheet"] { --att: #1f8a4c; }
+.cm-attachment[data-kind="slides"] { --att: #d9772b; }
+.cm-attachment[data-kind="archive"] { --att: #a17a2c; }
+.cm-attachment[data-kind="audio"] { --att: #8a4fd6; }
+.cm-attachment[data-kind="video"] { --att: #c8407f; }
+.cm-attachment[data-kind="image"] { --att: #1d8f9a; }
+.cm-attachment-icon {
+  position: relative;
+  display: block;
+  width: 36px;
+  height: 44px;
+}
+.cm-attachment-page {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: var(--bg-elev);
+  stroke: var(--fg-faint);
+  stroke-width: 1.5;
+}
+.cm-attachment-fold {
+  fill: none;
+}
+.cm-attachment-ext {
+  position: absolute;
+  left: -4px;
+  bottom: 6px;
+  max-width: 44px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--att);
+  color: #fff;
+  font: 700 9px/1.3 var(--font-text);
+  letter-spacing: 0.02em;
+  overflow: hidden;
+}
+.cm-attachment-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 100%;
+  font-size: 0.78em;
+  line-height: 1.3;
+  text-align: center;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.cm-attachment .cm-widget-tools.is-boxed {
+  top: -6px;
+  right: -40px;
+}
+
 /* Hover tools on rich blocks: plain icon buttons like the sidebar's; boxed over pictures. */
 .cm-widget-tools {
   position: absolute;
@@ -1251,6 +1349,7 @@ button {
   box-shadow: 0 1px 6px rgb(0 0 0 / 0.14);
 }
 .cm-md-image-wrap:hover .cm-widget-tools,
+.cm-attachment:hover .cm-widget-tools,
 .cm-table-widget:hover .cm-widget-tools,
 .cm-block-widget:hover .cm-widget-tools {
   opacity: 1;
@@ -1427,6 +1526,7 @@ button {
    comes (see docs/MOBILE.md § Phone layout). */
 @media (pointer: coarse) {
   .cm-md-image-wrap .cm-widget-tools,
+  .cm-attachment .cm-widget-tools,
   .cm-table-widget .cm-widget-tools,
   .cm-block-widget .cm-widget-tools,
   .cm-md-codeblock-start .cm-code-header .cm-widget-tools,
