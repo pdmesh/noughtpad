@@ -39,7 +39,7 @@ export function buildMenu(view: EditorView, linkUrl: string | null): Item[] {
       text: "Paragraph",
       items: entries(view, ["bullet", "numbered", "task", null, "h1", "h2", "h3", "h4", "h5", "h6", "body", null, "quote"], true),
     },
-    { text: "Insert", items: entries(view, ["table", "image", "hr", null, "codeblock", "mathblock", "mermaid"]) },
+    { text: "Insert", items: entries(view, ["table", "image", "attachment", "hr", null, "codeblock", "mathblock", "mermaid"]) },
     SEP,
     { item: "Cut" },
     { item: "Copy" },

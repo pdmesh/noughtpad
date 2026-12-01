@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extensionFor, imageBlock } from "./clipboard";
+import { attachmentLink, blockInsert, extensionFor, fileRole } from "./clipboard";
 import { openableUrl } from "../components/MetaStrip";
 
 describe("extensionFor", () => {
@@ -8,6 +8,32 @@ describe("extensionFor", () => {
     expect(extensionFor(new File([], "a", { type: "image/jpeg" }))).toBe("jpg");
     expect(extensionFor(new File([], "a", { type: "image/svg+xml" }))).toBe("svg");
     expect(extensionFor(new File([], "shot.gif", { type: "" }))).toBe("gif");
+  });
+  it("takes other files' extension from their name", () => {
+    expect(extensionFor(new File([], "Report.PDF", { type: "application/pdf" }))).toBe("pdf");
+    expect(extensionFor(new File([], "a.docx", { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }))).toBe("docx");
+    expect(extensionFor(new File([], "README", { type: "" }))).toBe("bin");
+    expect(extensionFor(new File([], "art.psd", { type: "image/vnd.adobe.photoshop" }))).toBe("psd");
+  });
+});
+
+describe("fileRole", () => {
+  it("draws pictures, turns Mermaid files into diagrams and attaches the rest", () => {
+    expect(fileRole(new File([], "a.png", { type: "image/png" }))).toBe("image");
+    expect(fileRole(new File([], "a.svg", { type: "image/svg+xml" }))).toBe("image");
+    expect(fileRole(new File([], "flow.mmd", { type: "" }))).toBe("diagram");
+    expect(fileRole(new File([], "notes.md", { type: "text/markdown" }))).toBe("attachment");
+    expect(fileRole(new File([], "a.pdf", { type: "application/pdf" }))).toBe("attachment");
+    expect(fileRole(new File([], "copied.tiff", { type: "image/tiff" }))).toBe("image");
+    expect(fileRole(new File([], "art.psd", { type: "image/vnd.adobe.photoshop" }))).toBe("attachment");
+  });
+});
+
+describe("attachmentLink", () => {
+  it("escapes the name and encodes the path", () => {
+    expect(attachmentLink("Q3 [draft].pdf", "attachments/2026-12/Q3 -draft.pdf")).toBe(
+      "[Q3 \\[draft\\].pdf](attachments/2026-12/Q3%20-draft.pdf)",
+    );
   });
 });
 
@@ -26,9 +52,9 @@ describe("openableUrl", () => {
   });
 });
 
-describe("imageBlock", () => {
+describe("blockInsert", () => {
   const place = (doc: string, from: number, to = from, links = ["![](a.png)"]) => {
-    const b = imageBlock(doc, from, to, links);
+    const b = blockInsert(doc, from, to, links);
     return { text: doc.slice(0, b.from) + b.insert + doc.slice(b.to), cursor: b.cursor };
   };
 

@@ -450,7 +450,9 @@ fn io_err(e: impl std::fmt::Display) -> CmdError {
 }
 
 /// Write `bytes` under `attachments/YYYY-MM/` and return the vault-relative path.
-fn write_attachment(vault: &Vault, bytes: &[u8], extension: &str) -> CmdResult<String> {
+/// With a `name` (a pasted or dropped file's own name) the file keeps it, made
+/// safe and unique; without one (images, screenshots) it gets a fresh id.
+fn write_attachment(vault: &Vault, bytes: &[u8], extension: &str, name: Option<&str>) -> CmdResult<String> {
     let ext: String = extension
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -461,11 +463,18 @@ fn write_attachment(vault: &Vault, bytes: &[u8], extension: &str) -> CmdResult<S
     } else {
         ext.to_lowercase()
     };
-    let rel = format!(
-        "attachments/{}/{}.{ext}",
-        chrono::Local::now().format("%Y-%m"),
-        ulid::Ulid::new().to_string().to_lowercase()
-    );
+    let dir = format!("attachments/{}", chrono::Local::now().format("%Y-%m"));
+    let stem = name.map(attachment_stem).filter(|s| !s.is_empty());
+    let rel = match stem {
+        Some(stem) => (1..)
+            .map(|n| match n {
+                1 => format!("{dir}/{stem}.{ext}"),
+                n => format!("{dir}/{stem}-{n}.{ext}"),
+            })
+            .find(|rel| !vault.root().join(rel).exists())
+            .expect("an unused name"),
+        None => format!("{dir}/{}.{ext}", ulid::Ulid::new().to_string().to_lowercase()),
+    };
     let abs = vault.root().join(&rel);
     std::fs::create_dir_all(abs.parent().unwrap())
         .and_then(|_| std::fs::write(&abs, bytes))
@@ -473,21 +482,52 @@ fn write_attachment(vault: &Vault, bytes: &[u8], extension: &str) -> CmdResult<S
     Ok(rel)
 }
 
+/// A file name's stem made safe for a path and a Markdown link: letters,
+/// digits, spaces, `.`, `-` and `_` only, at most 80 characters.
+fn attachment_stem(name: &str) -> String {
+    let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let stem = match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => name,
+    };
+    let mut out = String::new();
+    for c in stem.chars() {
+        let c = if c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_') {
+            c
+        } else {
+            '-'
+        };
+        if !(c == '-' && out.ends_with('-')) {
+            out.push(c);
+        }
+    }
+    out.chars()
+        .take(80)
+        .collect::<String>()
+        .trim_matches(|c: char| c == '.' || c == '-' || c.is_whitespace())
+        .to_string()
+}
+
 /// Save pasted/dropped binary data and return its vault-relative path (for a
 /// Markdown link). The bytes arrive base64-encoded in ordinary JSON arguments:
 /// a raw binary body doesn't reach the command intact on every platform's IPC
 /// (on macOS it failed with "expected the attachment's bytes").
 #[tauri::command]
-async fn save_attachment(state: State<'_, AppState>, data: String, extension: String) -> CmdResult<String> {
+async fn save_attachment(
+    state: State<'_, AppState>,
+    data: String,
+    extension: String,
+    name: Option<String>,
+) -> CmdResult<String> {
     use base64::Engine as _;
     let v = state.vault()?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data.trim())
         .map_err(|e| CmdError {
             kind: "invalid",
-            message: format!("the image data was unreadable: {e}"),
+            message: format!("the file's data was unreadable: {e}"),
         })?;
-    tauri::async_runtime::spawn_blocking(move || write_attachment(&v, &bytes, &extension))
+    tauri::async_runtime::spawn_blocking(move || write_attachment(&v, &bytes, &extension, name.as_deref()))
         .await
         .map_err(|e| CmdError {
             kind: "internal",
@@ -516,7 +556,7 @@ async fn paste_clipboard_image(state: State<'_, AppState>) -> CmdResult<Option<S
                 let mut w = enc.write_header().map_err(io_err)?;
                 w.write_image_data(&img.bytes).map_err(io_err)?;
             }
-            write_attachment(&v, &png_bytes, "png").map(Some)
+            write_attachment(&v, &png_bytes, "png", None).map(Some)
         })
         .await
         .map_err(|e| CmdError {
@@ -528,6 +568,42 @@ async fn paste_clipboard_image(state: State<'_, AppState>) -> CmdResult<Option<S
     {
         let _ = v;
         Ok(None)
+    }
+}
+
+/// Open an attachment (a vault-relative path) in the system's default app for it.
+#[tauri::command]
+async fn open_attachment(state: State<'_, AppState>, path: String) -> CmdResult<()> {
+    let v = state.vault()?;
+    let rel = std::path::Path::new(&path);
+    let inside = !path.is_empty()
+        && rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+    if !inside {
+        return Err(CmdError {
+            kind: "invalid",
+            message: "that attachment isn't in this notebook".into(),
+        });
+    }
+    let abs = v.root().join(rel);
+    if !abs.is_file() {
+        return Err(CmdError {
+            kind: "notFound",
+            message: format!("{path} is missing from the notebook"),
+        });
+    }
+    #[cfg(desktop)]
+    {
+        tauri_plugin_opener::open_path(&abs, None::<&str>).map_err(io_err)
+    }
+    #[cfg(mobile)]
+    {
+        let _ = abs;
+        Err(CmdError {
+            kind: "invalid",
+            message: "opening attachments isn't available on this device yet".into(),
+        })
     }
 }
 
@@ -634,6 +710,7 @@ pub fn run() {
             rebuild_index,
             save_attachment,
             paste_clipboard_image,
+            open_attachment,
             sync::sync_status,
             sync::sync_sign_in,
             sync::sync_sign_out,
@@ -682,4 +759,20 @@ pub fn run() {
             #[cfg(desktop)]
             lifecycle::on_run_event(_app, &_event);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::attachment_stem;
+
+    #[test]
+    fn attachment_names_are_made_safe() {
+        assert_eq!(attachment_stem("Quarterly report.pdf"), "Quarterly report");
+        assert_eq!(attachment_stem("notes (draft) [v2].md"), "notes -draft- -v2");
+        assert_eq!(attachment_stem("../../etc/passwd"), "passwd");
+        assert_eq!(attachment_stem("archive.tar.gz"), "archive.tar");
+        assert_eq!(attachment_stem(".hidden"), "hidden");
+        assert_eq!(attachment_stem("Résumé.docx"), "Résumé");
+        assert_eq!(attachment_stem("???.bin"), "");
+    }
 }

@@ -11,7 +11,7 @@ import { describeStatus, useSemanticStatus } from "./lib/useSemantic";
 import { ChatHistory } from "./components/ChatHistory";
 import { useChatLive, type ScopeChoice } from "./lib/chat";
 import type { EditorHandle } from "./editor/Editor";
-import { imageFiles, loadMarkdownPipeline } from "./editor/clipboard";
+import { droppedFiles, loadMarkdownPipeline } from "./editor/clipboard";
 import { checkForUpdates, describeUpdate, installUpdate, startUpdateChecks, updateButtonLabel, useUpdateState } from "./lib/updates";
 import { describeSync, useSync } from "./lib/sync";
 import { useMatchMedia } from "./lib/useMediaQuery";
@@ -572,14 +572,14 @@ function Workspace({ vault, onSwitchVault }: { vault: VaultInfo; onSwitchVault: 
           }
         }}
         onDrop={(e) => {
-          // Images dropped beside the text (margins, title) go in at the cursor; below the
+          // Files dropped beside the text (margins, title) go in at the cursor; below the
           // text, at the end of the note. Drops on the text itself are handled by the editor first.
           if (view.kind !== "write" || e.defaultPrevented) return;
-          const files = imageFiles(e.dataTransfer);
+          const files = droppedFiles(e.dataTransfer);
           if (!files.length) return;
           e.preventDefault();
           const bottom = editorRef.current?.contentBottom();
-          editorRef.current?.insertImages(files, bottom != null && e.clientY > bottom ? "end" : "cursor");
+          editorRef.current?.insertFiles(files, bottom != null && e.clientY > bottom ? "end" : "cursor");
         }}
         onMouseDown={(e) => {
           // On the writing page, clicking empty space puts the cursor at the end, like paper.

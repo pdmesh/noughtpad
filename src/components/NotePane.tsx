@@ -211,6 +211,11 @@ export function NotePane({ noteId, vaultRoot, presetLabels, onCreated, onTrashed
   const openLink = (url: string) =>
     void openExternal(url).catch((e) => onNotice?.(`Couldn't open the link: ${isApiError(e) ? e.message : String(e)}`));
 
+  const openAttachment = (path: string) => {
+    if (!isTauri) return void window.open(assetUrl(vaultRoot, path), "_blank", "noopener");
+    void api.openAttachment(path).catch((e) => onNotice?.(`Couldn't open the file: ${isApiError(e) ? e.message : String(e)}`));
+  };
+
   const showTitle = !!meta.title || addingTitle;
   const header = (
     <header className="note-header">
@@ -255,6 +260,7 @@ export function NotePane({ noteId, vaultRoot, presetLabels, onCreated, onTrashed
         placeholder={noteId ? "" : "Write anything… Type / to insert a heading, list, table…"}
         resolveAsset={(src) => assetUrl(vaultRoot, src)}
         openLink={openLink}
+        openAttachment={openAttachment}
         headerSlot={slot}
         saveAttachment={api.saveAttachment}
         pasteClipboardImage={isTauri ? api.pasteClipboardImage : undefined}

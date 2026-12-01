@@ -512,7 +512,11 @@ export async function mock(cmd: string, a: Record<string, any> = {}): Promise<un
     case "rebuild_index":
       return { indexed: notes.length, unchanged: 0, removed: 0 };
     case "save_attachment":
-      return `attachments/mock-${Date.now()}.${a.extension}`;
+      return a.name
+        ? `attachments/${String(a.name).replace(/\.[^.]*$/, "")}.${a.extension}`
+        : `attachments/mock-${Date.now()}.${a.extension}`;
+    case "open_attachment":
+      return null;
     case "paste_clipboard_image":
       return null;
     default:
